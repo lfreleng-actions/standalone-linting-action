@@ -52,8 +52,8 @@
 #     directory (symlink escapes rejected via realpath).
 #   * commit_range is allow-listed per side, resolved to commit ids
 #     behind '--end-of-options', and only those ids reach git again.
-#   * config_url must be HTTPS, downloads to a private mktemp
-#     directory (never overwriting repository files, and never a
+#   * config_url must be HTTPS with TLS 1.3, downloads to a private
+#     mktemp directory (never overwriting repository files, and never a
 #     predictable path a symlink could redirect), is size- and
 #     time-capped, and supports sha256 integrity pinning.
 #   * Node.js dependencies install frozen to the project's tracked
@@ -766,7 +766,7 @@ runs:
         dir=$(mktemp -d "$RUNNER_TEMP/standalone-linting.XXXXXXXX")
         chmod 700 "$dir"
         target="$dir/remote-config.yaml"
-        curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
+        curl --proto '=https' --tlsv1.3 --fail --silent --show-error \
           --location --max-redirs 3 --max-filesize 1048576 \
           --max-time 60 --output "$target" "$INPUT_CONFIG_URL"
         if [ -n "$INPUT_CONFIG_SHA256" ]; then

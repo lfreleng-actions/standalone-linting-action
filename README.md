@@ -624,8 +624,9 @@ the dependencies afresh.
 - A remote configuration lands in a private `mktemp` directory, never
   a predictable path a pre-created symlink could redirect into the
   workspace
-- `config_url` must be HTTPS; downloads are size- and time-capped and
-  support `config_sha256` integrity pinning
+- `config_url` must be HTTPS from a server that supports TLS 1.3;
+  downloads are size- and time-capped and support `config_sha256`
+  integrity pinning
 - prek installs via `uvx` at an exact pinned version
 - Rust preparation turns off rustup's auto-install, installs no
   toolchain beyond the one the project selects, never self-updates
