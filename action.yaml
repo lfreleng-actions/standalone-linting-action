@@ -38,6 +38,16 @@
 # system' hooks calling 'npx --no-install eslint' find them.
 # node_setup turns that off, or on for any project.
 #
+# Python projects (a tracked pyproject.toml and uv.lock in
+# path_prefix): before the hooks run, the action installs the locked
+# dependencies into <path_prefix>/.venv, so a type-checker hook such
+# as basedpyright resolves the project's imports. It prepares only
+# when nothing exists at .venv and git ignores '.venv/'; under the
+# default 'auto' a failed precondition or install warns, removes what
+# it created, and the hooks run without a prepared environment; a
+# .venv that existed already is left untouched. python_setup turns
+# that off, or makes a failure fail the action.
+#
 # Security posture:
 #   * No secrets required; an optional github_token is only exported
 #     to hooks that need authenticated API access.
@@ -59,6 +69,38 @@
 #   * Node.js dependencies install frozen to the project's tracked
 #     lockfile, with install scripts off unless node_install_scripts
 #     is 'true'. Without a lockfile nothing is installed.
+#   * Python dependencies install with 'uv sync --locked', which
+#     refuses a uv.lock that disagrees with pyproject.toml, and by
+#     default with '--no-build --no-install-project': wheels alone,
+#     the project not installed, so no build backend runs and no
+#     code from the project or its dependencies executes while
+#     installing. The change under review still chooses WHAT is
+#     installed and from where: the lock and its sources are its to
+#     write, and its hashes prove only that the files match it.
+#     '--no-build' still lets uv build a workspace member or a
+#     first-party source, so the default refuses a uv.lock that holds
+#     a local source tree other than the project, or a local archive
+#     that is not a wheel, and a pyproject.toml that declares a
+#     workspace member, or names a local, git or non-wheel source or
+#     direct reference, which uv could build while resolving a stale
+#     lock, before '--locked' rejects it; and since uv syncs a
+#     workspace member from its root's lock, path_prefix must be its
+#     uv workspace root. A
+#     hook that imports or runs what was installed executes it; with
+#     python_install_builds 'true' build backends run as well. uv
+#     sync runs with '--no-config', the action's interpreter, cache
+#     and uv by absolute path, under 'env -i' with an allow-list
+#     (HOME, PATH, TMPDIR, proxy and TLS settings; no
+#     UV_INDEX_<NAME>_* credentials, NETRC set to /dev/null so no
+#     ~/.netrc entry answers, and UV_CREDENTIALS_DIR set to an empty
+#     directory so no saved 'uv auth login' does, since the checkout
+#     chooses each index's URL), and with UV_PROJECT_ENVIRONMENT set
+#     to <path_prefix>/.venv. So a uv.toml or the '[tool.uv]' settings
+#     in the checkout, required-version and compile-bytecode among
+#     them, change nothing in this call; what uv reads from the
+#     project as data -- dependencies, extras, groups,
+#     '[tool.uv.sources]' and '[tool.uv.index]' -- it reads, and
+#     '--locked' holds it to uv.lock.
 #   * uvx runs with '--no-config'. Measured against uv 0.11.21,
 #     'uv tool run' does NOT discover a working-directory uv.toml or
 #     '[tool.uv]' the way 'uv run' does -- so a fork-committed one
@@ -314,6 +356,35 @@ inputs:
       dependency tree.
     required: false
     default: 'false'
+  python_setup:
+    description: >-
+      Prepare a Python project before the hooks run, so a type-checker
+      hook such as basedpyright resolves its imports: 'auto' when
+      path_prefix holds a tracked pyproject.toml and a tracked
+      uv.lock, 'true' to prepare and fail when that cannot be done,
+      'false' never. Preparation installs the locked dependencies,
+      every extra and group, into <path_prefix>/.venv with
+      'uv sync --locked', on the action's own Python. It needs
+      nothing at .venv already, git ignoring '.venv/', and
+      path_prefix the root of its uv workspace. Under 'auto', a
+      failed precondition or a failed install gets a warning, removes
+      any .venv the action created, and the hooks run without a
+      prepared environment; a .venv that existed already is left
+      untouched.
+    required: false
+    default: 'auto'
+  python_install_builds:
+    description: >-
+      Set 'true' to let uv build source distributions and install
+      the project itself. The default 'false' installs wheels alone
+      and not the project, so installing runs no code from the
+      project or its dependency tree; a locked package that
+      publishes no wheel, a lock holding a workspace member or a
+      local source tree, or a pyproject.toml declaring a workspace
+      member or naming a local, git or non-wheel source, then cannot
+      be prepared.
+    required: false
+    default: 'false'
 
 outputs:
   prek_runs:
@@ -362,6 +433,14 @@ outputs:
       node_setup 'true'. 'false' otherwise, including 'auto' with no
       lockfile to follow.
     value: ${{ steps.node.outputs.prepared || 'false' }}
+  python_prepared:
+    description: >-
+      'true' when the action installed the Python project's locked
+      dependencies into <path_prefix>/.venv for its hooks. 'false'
+      otherwise: python_setup 'false'; 'auto' with no tracked
+      pyproject.toml and uv.lock; a precondition not met; the
+      install failed under 'auto'; or no hook to run.
+    value: ${{ steps.python_project.outputs.prepared || 'false' }}
 
 runs:
   using: 'composite'
@@ -401,6 +480,8 @@ runs:
         INPUT_NODE_SETUP: ${{ inputs.node_setup }}
         INPUT_NODE_VERSION: ${{ inputs.node_version }}
         INPUT_NODE_INSTALL_SCRIPTS: ${{ inputs.node_install_scripts }}
+        INPUT_PYTHON_SETUP: ${{ inputs.python_setup }}
+        INPUT_PYTHON_INSTALL_BUILDS: ${{ inputs.python_install_builds }}
       run: |
         # Validate inputs
         set -euo pipefail
@@ -494,6 +575,14 @@ runs:
         case "$INPUT_NODE_INSTALL_SCRIPTS" in
           true|false) ;;
           *) err "node_install_scripts must be 'true' or 'false'" ;;
+        esac
+        case "$INPUT_PYTHON_SETUP" in
+          auto|true|false) ;;
+          *) err "python_setup must be 'auto', 'true' or 'false'" ;;
+        esac
+        case "$INPUT_PYTHON_INSTALL_BUILDS" in
+          true|false) ;;
+          *) err "python_install_builds must be 'true' or 'false'" ;;
         esac
         # Checked rather than read loosely later: the cache step runs
         # only for 'true', compared case-insensitively, so a typo
@@ -2295,6 +2384,413 @@ runs:
         echo 'prepared=true' >> "$GITHUB_OUTPUT"
         summary '✅ Prepared for the hooks'
         echo "Dependencies installed from $PLAN_LOCKFILE ✅"
+
+    - name: 'Plan Python project preparation'
+      # Located by this id in tests/test-python-project-steps.sh, which
+      # runs the step on its own against stand-in projects.
+      id: python_plan
+      if: steps.resolve.outputs.run_needed == 'true'
+      shell: bash
+      env:
+        INPUT_PATH_PREFIX: ${{ inputs.path_prefix }}
+        INPUT_PYTHON_SETUP: ${{ inputs.python_setup }}
+      run: |
+        # Plan Python project preparation
+        #
+        # A type-checker hook such as basedpyright resolves a project's
+        # imports from a .venv at the project root, and finds one
+        # nowhere else: not by VIRTUAL_ENV, not on PATH. This step
+        # decides whether to create <path_prefix>/.venv and touches
+        # nothing; the 'python_project' step installs. Every output is
+        # a fixed word or a fixed sentence.
+        set -euo pipefail
+        if [ "$INPUT_PYTHON_SETUP" = 'false' ]; then
+          echo 'python_setup is false; not preparing the Python project 💬'
+          echo 'setup=false' >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        prefix=$(cd -- "$GITHUB_WORKSPACE/$INPUT_PATH_PREFIX" && pwd -P)
+
+        fail() {
+          echo "::error::$* ❌"
+          {
+            echo '## 🐍 Python Project'
+            echo ''
+            echo "❌ Failed at plan: $*"
+            echo ''
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+        }
+
+        # What git holds is what prek lints, so a file counts when git
+        # tracks it: an untracked pyproject.toml or uv.lock, left by an
+        # earlier step, must not make a Python project. Outside a git
+        # work tree nothing counts, since git must also answer whether
+        # it ignores .venv.
+        in_git='false'
+        if [ "$(git -C "$prefix" rev-parse --is-inside-work-tree \
+          2> /dev/null)" = 'true' ]; then
+          in_git='true'
+        fi
+        tracked() {
+          # $1=file name in path_prefix
+          [ "$in_git" = 'true' ] && [ -f "$prefix/$1" ] || return 1
+          git -C "$prefix" ls-files --error-unmatch -- ":(literal)$1" \
+            > /dev/null 2>&1
+        }
+        if ! tracked pyproject.toml || ! tracked uv.lock; then
+          if [ "$INPUT_PYTHON_SETUP" = 'true' ]; then
+            fail "python_setup is 'true' but path_prefix holds no" \
+              'pyproject.toml and uv.lock that git tracks'
+          fi
+          echo 'No tracked pyproject.toml and uv.lock in path_prefix;' \
+            'not preparing the Python project 💬'
+          echo 'setup=false' >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        # The environment goes where the hook looks, and nowhere it
+        # could replace or hide something: nothing may exist there,
+        # symlinks included, and git must ignore it, so hooks that walk
+        # the tree do not lint it. The trailing slash matters: the
+        # common '.venv*/' pattern matches a directory only, and git
+        # cannot know a path that does not exist yet is one.
+        reason=''
+        if [ -e "$prefix/.venv" ] || [ -L "$prefix/.venv" ]; then
+          reason='something already exists at .venv in path_prefix'
+        elif ! git -C "$prefix" check-ignore -q -- .venv/; then
+          reason='git does not ignore .venv/ in path_prefix; add it to'
+          reason="$reason .gitignore"
+        fi
+        # 'auto' warns and the hooks run without the environment;
+        # 'true' asked for it and fails without it.
+        if [ -n "$reason" ]; then
+          if [ "$INPUT_PYTHON_SETUP" = 'true' ]; then
+            fail "python_setup is 'true' but $reason"
+          fi
+          echo "::warning::Not preparing the Python project: $reason"
+        fi
+        {
+          echo 'setup=true'
+          echo "skip_reason=$reason"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: 'Prepare Python project'
+      # Located by this id in tests/test-python-project-steps.sh, which
+      # runs the step on its own against stand-in projects with uv.
+      id: python_project
+      if: steps.python_plan.outputs.setup == 'true'
+      shell: bash
+      env:
+        INPUT_PATH_PREFIX: ${{ inputs.path_prefix }}
+        INPUT_PYTHON_SETUP: ${{ inputs.python_setup }}
+        INPUT_PYTHON_INSTALL_BUILDS: ${{ inputs.python_install_builds }}
+        PLAN_SKIP_REASON: ${{ steps.python_plan.outputs.skip_reason }}
+        UV: ${{ steps.setup-uv.outputs.uv-path }}
+        PYTHON: ${{ steps.python.outputs.path }}
+        CACHE_DIR: ${{ steps.python.outputs.cache_dir }}
+      run: |
+        # Prepare Python project
+        set -euo pipefail
+        prefix=$(cd -- "$GITHUB_WORKSPACE/$INPUT_PATH_PREFIX" && pwd -P)
+        venv="$prefix/.venv"
+        rows=''
+        summary() {
+          # $1=outcome line
+          {
+            echo '## 🐍 Python Project'
+            echo ''
+            echo "$1"
+            if [ -n "$rows" ]; then
+              echo ''
+              echo '| Item | Result |'
+              echo '| ---- | ------ |'
+              printf '%s' "$rows"
+            fi
+            echo ''
+          } >> "$GITHUB_STEP_SUMMARY"
+        }
+        fail() {
+          # $1=stage, the remaining arguments the message
+          local stage="$1"
+          shift
+          echo "::error::$* ❌"
+          summary "❌ Failed at $stage: $*"
+          exit 1
+        }
+        # The plan's reasons and the causes below are fixed sentences,
+        # never tool output, so they go to the summary as they are.
+        not_prepared() {
+          if [ "$INPUT_PYTHON_SETUP" = 'true' ]; then
+            fail 'install' "python_setup is 'true' but $*"
+          fi
+          echo "::warning::Not preparing the Python project: $*;" \
+            'the hooks run without its environment'
+          echo 'prepared=false' >> "$GITHUB_OUTPUT"
+          summary "⚠️ Not prepared: $*"
+          exit 0
+        }
+        if [ -n "$PLAN_SKIP_REASON" ]; then
+          # The plan step has warned already.
+          echo 'prepared=false' >> "$GITHUB_OUTPUT"
+          summary "⚠️ Not prepared: $PLAN_SKIP_REASON"
+          exit 0
+        fi
+        if [ -z "$PYTHON" ] || [ -z "$UV" ]; then
+          fail 'setup' 'uv or its Python interpreter is missing'
+        fi
+        # Checked again here: everything at .venv after this point is
+        # this step's to remove.
+        if [ -e "$venv" ] || [ -L "$venv" ]; then
+          not_prepared 'something already exists at .venv in path_prefix'
+        fi
+
+        # The action's uv and Python by absolute path, its cache, and
+        # an empty environment plus an allow-list, as the 'Install
+        # Python' step runs uv: no UV_*, VIRTUAL_ENV, CONDA_PREFIX or
+        # PYTHON* setting of the caller's reaches it, and
+        # '--no-config' keeps a uv.toml or '[tool.uv]' settings in the
+        # checkout out of it. UV_PROJECT_ENVIRONMENT names the one
+        # place the environment may go. PATH stays for what a build
+        # backend calls, under python_install_builds. No
+        # UV_INDEX_<NAME>_USERNAME or _PASSWORD passes: the checkout
+        # names each index and its URL, so it could send a credential
+        # meant for one index to a server of its own choosing. For the
+        # same reason NETRC names an empty file: uv reads a netrc
+        # despite '--no-config', ~/.netrc by default, and answers a
+        # challenge from any host with its 'default' entry. And
+        # UV_CREDENTIALS_DIR names an empty directory of this step's:
+        # uv reads what 'uv auth login' saved under HOME, also despite
+        # '--no-config', and sends it to any URL under the service.
+        creds=$(mktemp -d "$RUNNER_TEMP/uv-credentials.XXXXXXXX")
+        clean=(UV_NO_CONFIG=1 "UV_PROJECT_ENVIRONMENT=$venv" NETRC=/dev/null
+          "UV_CREDENTIALS_DIR=$creds")
+        for name in HOME PATH TMPDIR HTTP_PROXY HTTPS_PROXY ALL_PROXY \
+            NO_PROXY http_proxy https_proxy all_proxy no_proxy \
+            SSL_CERT_FILE SSL_CERT_DIR UV_NATIVE_TLS; do
+          if [ -n "${!name+set}" ]; then clean+=("$name=${!name}"); fi
+        done
+
+        # uv syncs a workspace member from the uv.lock at the
+        # workspace root, so a pyproject.toml above path_prefix that
+        # claims it would swap in a lock the plan never checked. uv
+        # names the root it would use; it must be path_prefix. The
+        # command picks no interpreter, so it takes no '--python'.
+        root_status=0
+        root=$(cd -- "$prefix" && /usr/bin/env -i "${clean[@]}" \
+          "$UV" workspace dir --no-config --cache-dir "$CACHE_DIR" \
+          2> /dev/null) || root_status=$?
+        if [ "$root_status" -ne 0 ]; then
+          not_prepared 'uv could not find the workspace of path_prefix'
+        fi
+        if [ "$(realpath -e -- "$root" 2> /dev/null)" != "$prefix" ]; then
+          not_prepared 'path_prefix is a member of a uv workspace rooted' \
+            'above it, whose uv.lock the action does not use'
+        fi
+
+        # '--no-build' still builds a workspace member, and uv allows
+        # builds of editable and first-party sources, so a wheels-only
+        # install must not meet one: refuse a lock that installs any
+        # local source tree but the project's own, or an archive that
+        # is not a wheel. Exit 4 for such a lock, 3 for one that
+        # cannot be read; '--no-config', '-I', and uv and its
+        # interpreter by absolute path: see the resolve step.
+        if [ "$INPUT_PYTHON_INSTALL_BUILDS" != 'true' ]; then
+          unset PYTHONEXECUTABLE __PYVENV_LAUNCHER__
+          lock_status=0
+          "$UV" run --no-config --no-project --cache-dir "$CACHE_DIR" \
+            --python "$PYTHON" python -I - "$prefix/uv.lock" \
+            <<'PYEOF' || lock_status=$?
+        import sys
+        import tomllib
+
+        try:
+            with open(sys.argv[1], 'rb') as handle:
+                lock = tomllib.load(handle)
+        except (OSError, ValueError):
+            sys.exit(3)
+        packages = lock.get('package', [])
+        if not isinstance(packages, list):
+            sys.exit(3)
+        for package in packages:
+            if not isinstance(package, dict):
+                sys.exit(3)
+            source = package.get('source')
+            if not isinstance(source, dict):
+                sys.exit(3)
+            for kind in ('editable', 'directory'):
+                if kind in source and source[kind] != '.':
+                    sys.exit(4)
+            if 'path' in source and not str(source['path']).endswith('.whl'):
+                sys.exit(4)
+        PYEOF
+          case "$lock_status" in
+            0) ;;
+            4)
+              not_prepared "uv.lock installs a workspace member or a" \
+                "local source that would be built, and" \
+                "python_install_builds is 'false'"
+              ;;
+            *) not_prepared 'uv.lock could not be read' ;;
+          esac
+          # The lock alone is not enough: uv resolves a stale lock
+          # before '--locked' rejects it, and builds a member that
+          # pyproject.toml declares but uv.lock does not hold yet. So
+          # the members uv finds in the manifests now, by its own
+          # discovery, must be path_prefix alone.
+          members_status=0
+          members=$(cd -- "$prefix" && /usr/bin/env -i "${clean[@]}" \
+            "$UV" workspace list --paths --no-config \
+            --cache-dir "$CACHE_DIR" 2> /dev/null) || members_status=$?
+          if [ "$members_status" -ne 0 ]; then
+            not_prepared 'uv could not list the members of the workspace' \
+              'of path_prefix'
+          fi
+          while IFS= read -r member; do
+            [ -n "$member" ] || continue
+            if [ "$(realpath -e -- "$member" 2> /dev/null)" != "$prefix" ]
+            then
+              not_prepared 'pyproject.toml declares a uv workspace member,' \
+                "which uv would build, and python_install_builds is 'false'"
+            fi
+          done <<< "$members"
+          # Nor is '--no-build' alone trusted for a source declared in
+          # pyproject.toml after locking: uv resolves the stale lock
+          # before '--locked' rejects it, and may build an editable or
+          # first-party source for its metadata on the way. So refuse
+          # a manifest that names a local source tree, a git source or
+          # a direct reference that is not a wheel, as the lock check
+          # does for uv.lock. Exit 4 for such a manifest, 3 for one
+          # that cannot be read.
+          manifest_status=0
+          "$UV" run --no-config --no-project --cache-dir "$CACHE_DIR" \
+            --python "$PYTHON" python -I - "$prefix/pyproject.toml" \
+            <<'PYEOF' || manifest_status=$?
+        import sys
+        import tomllib
+
+        try:
+            with open(sys.argv[1], 'rb') as handle:
+                manifest = tomllib.load(handle)
+        except (OSError, ValueError):
+            sys.exit(3)
+
+
+        def table(value):
+            if not isinstance(value, dict):
+                sys.exit(3)
+            return value
+
+
+        def listing(value):
+            if not isinstance(value, list):
+                sys.exit(3)
+            return value
+
+
+        def is_wheel(location):
+            return str(location).split('#')[0].split('?')[0].endswith('.whl')
+
+
+        project = table(manifest.get('project', {}))
+        tool_uv = table(table(manifest.get('tool', {})).get('uv', {}))
+        sources = table(tool_uv.get('sources', {}))
+        for entries in sources.values():
+            for entry in entries if isinstance(entries, list) else [entries]:
+                entry = table(entry)
+                if 'git' in entry or entry.get('editable'):
+                    sys.exit(4)
+                if 'path' in entry and not is_wheel(entry['path']):
+                    sys.exit(4)
+                if 'url' in entry and not is_wheel(entry['url']):
+                    sys.exit(4)
+        requirements = list(listing(project.get('dependencies', [])))
+        for extra in table(project.get('optional-dependencies', {})).values():
+            requirements += listing(extra)
+        for group in table(manifest.get('dependency-groups', {})).values():
+            requirements += listing(group)
+        requirements += listing(tool_uv.get('dev-dependencies', []))
+        for requirement in requirements:
+            if not isinstance(requirement, str):
+                continue
+            _, at, reference = requirement.split(';')[0].partition('@')
+            if at and not is_wheel(reference.strip()):
+                sys.exit(4)
+        PYEOF
+          case "$manifest_status" in
+            0) ;;
+            4)
+              not_prepared 'pyproject.toml names a local, git or' \
+                "non-wheel source that uv could build, and" \
+                "python_install_builds is 'false'"
+              ;;
+            *) not_prepared 'pyproject.toml could not be read' ;;
+          esac
+        fi
+
+        sync=("$UV" sync --no-config --cache-dir "$CACHE_DIR"
+          --python "$PYTHON" --locked --all-extras --all-groups)
+        if [ "$INPUT_PYTHON_INSTALL_BUILDS" = 'true' ]; then
+          mode='wheels and source builds, with the project'
+        else
+          sync+=(--no-install-project --no-build)
+          mode='wheels only, without the project'
+        fi
+        log=$(mktemp "$RUNNER_TEMP/python-project.XXXXXXXX")
+        echo "::group::uv ${sync[*]:1} (uv.lock)"
+        sync_status=0
+        (cd -- "$prefix" && /usr/bin/env -i "${clean[@]}" "${sync[@]}") \
+          > "$log" 2>&1 || sync_status=$?
+        cat -- "$log"
+        echo '::endgroup::'
+
+        if [ "$sync_status" -ne 0 ]; then
+          rm -rf -- "$venv"
+          # Named from uv's own messages; uv's output is in the log
+          # above, and never reaches the summary.
+          no_wheel='marked as `--no-build`|source distributions .* is disabled'
+          network='failed to fetch|error sending request|dns error'
+          network="$network|connection refused|timed out"
+          if grep -q 'needs to be updated, but `--locked`' "$log"; then
+            cause='uv.lock is out of date with pyproject.toml'
+          elif grep -qE "$no_wheel" "$log"; then
+            cause='a locked package publishes no wheel, or needs'
+            cause="$cause building, and python_install_builds is 'false'"
+          elif grep -q "incompatible with the project's Python" "$log"
+          then
+            cause="the project's requires-python excludes the action's"
+            cause="$cause Python"
+          elif grep -qiE "$network" "$log"; then
+            cause='a download failed'
+          else
+            cause="uv sync failed (exit $sync_status)"
+          fi
+          rm -f -- "$log"
+          not_prepared "$cause"
+        fi
+        rm -f -- "$log"
+
+        # The environment must run the action's interpreter: uv links
+        # its python to the interpreter it was made from.
+        venv_python=$(realpath -e -- "$venv/bin/python" 2> /dev/null) ||
+          venv_python=''
+        if [ -z "$venv_python" ] ||
+          [ "$venv_python" != "$(realpath -e -- "$PYTHON")" ]; then
+          rm -rf -- "$venv"
+          not_prepared ".venv does not use the action's Python"
+        fi
+        version=$(sed -n 's/^version_info = //p' "$venv/pyvenv.cfg" \
+          2> /dev/null | head -n 1) || version=''
+        if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$ ]]
+        then
+          version='unknown'
+        fi
+        rows="$rows| Interpreter | \`Python $version\`, the action's own |"
+        rows="$rows"$'\n'"| Environment | \`.venv\` in path_prefix |"$'\n'
+        rows="$rows| Dependencies | ✅ from \`uv.lock\`, $mode |"$'\n'
+        echo 'prepared=true' >> "$GITHUB_OUTPUT"
+        summary '✅ Prepared for the hooks'
+        echo "Python project prepared in .venv ($mode) ✅"
 
     - name: 'Cache prek hook environments'
       # Located by this name in tests/test-no-checkout.sh, which
