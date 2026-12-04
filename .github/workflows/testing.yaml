@@ -2606,6 +2606,277 @@ jobs:
           [ "$status" -eq 0 ] || exit 1
           echo 'Node.js project preparation behaved as expected ✅'
 
+  ### Python: a real basedpyright hook on a generated uv project ###
+  # A job of its own: it installs project dependencies from PyPI,
+  # which the jobs above have no reason to wait for.
+  python:
+    name: 'Test Python project preparation'
+    runs-on: 'ubuntu-24.04'
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      # yamllint disable-line rule:line-length
+      - uses: lfreleng-actions/harden-runner-block-action@65ff87957e1cac2de3203a85dbb07c31810321cb  # v0.16.4
+        with:
+          config: '@6d4a65c5601afd6c2fbe52bda4b0024b132f265d'  # v0.19.0
+
+      - name: 'Harden runner (block)'
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: 'block'
+          allowed-endpoints: >
+            ${{ env.CONNECTION_ALLOW_LIST }}
+
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # uv at the version the action pins, read from its setup-uv step
+      # so the two cannot drift apart, for the lockfile and for
+      # tests/test-python-project-steps.sh. On PATH for every later
+      # step, as a caller's own uv would be: the action must not use
+      # it.
+      - name: 'Install uv'
+        shell: bash
+        run: |
+          # Install uv
+          set -euo pipefail
+          version=$(yq '.runs.steps[] | select(.id == "setup-uv")
+            | .with.version' action.yaml)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Error: no uv version pinned in action.yaml ❌"
+            exit 1
+          fi
+          pipx install "uv==$version"
+          uv --version
+
+      - name: 'Run tests/test-python-project-steps.sh'
+        shell: bash
+        run: |
+          # Run tests/test-python-project-steps.sh
+          set -euo pipefail
+          bash tests/test-python-project-steps.sh
+
+      # A git repository of its own, since the action asks git which
+      # files are tracked and prek runs hooks from the git top level.
+      # Its one module imports attrs, a dependency, iniconfig, from an
+      # extra, and packaging, from a dependency group that is not a
+      # default one, all pinned by uv.lock; the basedpyright hook
+      # resolves them only from .venv at the project root, and only
+      # when preparation installs every extra and group. A local hook
+      # that runs no Python serves the isolation case below. The
+      # Python source is written here, not kept in this repository,
+      # whose own basedpyright hook would check it.
+      - name: 'Create the Python fixture project'
+        shell: bash
+        run: |
+          # Create the Python fixture project
+          set -euo pipefail
+          dir="$PWD/python-fixtures/typed"
+          mkdir -p "$dir"
+          cat > "$dir/pyproject.toml" << 'TOML'
+          [project]
+          name = "lfreleng-ci-python-fixture"
+          version = "0.0.0"
+          requires-python = ">=3.10"
+          dependencies = ["attrs==25.3.0"]
+
+          [project.optional-dependencies]
+          test = ["iniconfig==2.1.0"]
+
+          [dependency-groups]
+          lint = ["packaging==25.0"]
+
+          [tool.basedpyright]
+          typeCheckingMode = "standard"
+          TOML
+          cat > "$dir/fixture.py" << 'PY'
+          """A module whose imports come from uv.lock."""
+
+          import attrs
+          import iniconfig
+          import packaging.version
+
+
+          @attrs.define
+          class Point:
+              """A point on a plane."""
+
+              x: int
+              y: int
+
+
+          def origin() -> Point:
+              """Return the origin."""
+              return Point(0, 0)
+
+
+          def parsed(text: str) -> packaging.version.Version:
+              """Return text as a version."""
+              return packaging.version.Version(text)
+
+
+          def config(path: str) -> iniconfig.IniConfig:
+              """Return the INI file at path."""
+              return iniconfig.IniConfig(path)
+          PY
+          cat > "$dir/.pre-commit-config.yaml" << 'YAML'
+          repos:
+            - repo: https://github.com/DetachHead/basedpyright-prek-mirror
+              rev: a11caebebdbf797e1e96611123db279b334a7675  # 1.40.2
+              hooks:
+                - id: basedpyright
+            - repo: local
+              hooks:
+                - id: always-passes
+                  name: 'Always passes'
+                  entry: 'true'
+                  language: system
+                  pass_filenames: false
+                  always_run: true
+          YAML
+          printf '%s\n' '.venv*/' > "$dir/.gitignore"
+          (cd "$dir" && uv lock --no-config)
+          git -C "$dir" init -q -b main
+          git -C "$dir" add -A
+          GIT_AUTHOR_NAME='Fixture Author' \
+          GIT_AUTHOR_EMAIL='author@example.com' \
+          GIT_COMMITTER_NAME='Fixture Committer' \
+          GIT_COMMITTER_EMAIL='committer@example.com' \
+            git -C "$dir" -c commit.gpgsign=false commit -q -m 'Seed'
+          if [ -e "$dir/.venv" ]; then
+            echo 'Error: locking the fixture created .venv ❌'
+            exit 1
+          fi
+          echo "Python fixture created under $dir ✅"
+
+      # Must run FIRST, before anything creates .venv: without it the
+      # hook reports reportMissingImports for attrs. The same fixture
+      # passes once prepared, below, so the failure is the
+      # environment's and not the code's.
+      - name: 'Python: preparation off'
+        id: python_unprepared
+        uses: $/
+        with:
+          no_checkout: true
+          path_prefix: 'python-fixtures/typed'
+          hooks: 'basedpyright'
+          python_setup: false
+        continue-on-error: true
+
+      - name: 'Python: default preparation'
+        id: python_default
+        uses: $/
+        with:
+          no_checkout: true
+          path_prefix: 'python-fixtures/typed'
+          hooks: 'basedpyright'
+
+      - name: 'Check the prepared environment'
+        shell: bash
+        run: |
+          # Check the prepared environment
+          set -euo pipefail
+          venv="$PWD/python-fixtures/typed/.venv"
+          status=0
+          # A dependency, an extra and a non-default group.
+          for module in attrs iniconfig packaging; do
+            if ! "$venv/bin/python" -I -c "import $module"; then
+              echo "Error: $module is not importable from .venv ❌"
+              status=1
+            fi
+          done
+          # The action's own interpreter, under the runner temp
+          # directory, and not one the runner or the job put on PATH.
+          real=$(realpath "$venv/bin/python")
+          case "$real" in
+            "$(realpath "$RUNNER_TEMP")"/*) ;;
+            *)
+              echo "Error: .venv runs $real, not the action's Python ❌"
+              status=1
+              ;;
+          esac
+          [ "$status" -eq 0 ] || exit 1
+          echo ".venv holds attrs, iniconfig and packaging, on $real ✅"
+
+      # Preparation has left a real .venv in path_prefix. Swap its
+      # interpreters for ones that record that they ran and fail, then
+      # run the action again: prek and the inline helpers must still
+      # run on the action's own Python. 'auto' finds .venv already
+      # there, warns, and prepares nothing. The hook named runs no
+      # Python, so any record is the action's.
+      - name: 'Plant interpreters in the prepared .venv'
+        shell: bash
+        run: |
+          # Plant interpreters in the prepared .venv
+          set -euo pipefail
+          marker="$RUNNER_TEMP/planted-ran"
+          venv="$PWD/python-fixtures/typed/.venv"
+          for exe in "$venv"/bin/python*; do
+            rm -f "$exe"
+            printf '%s\n' '#!/bin/sh' "echo \"\$0\" >> '$marker'" \
+              'exit 97' > "$exe"
+            chmod +x "$exe"
+          done
+          echo 'Interpreters planted ✅'
+
+      - name: 'Python: a prepared .venv already present'
+        id: python_existing
+        uses: $/
+        continue-on-error: true
+        with:
+          no_checkout: true
+          path_prefix: 'python-fixtures/typed'
+          hooks: 'always-passes'
+
+      - name: 'Check Python outcomes'
+        shell: bash
+        env:
+          UNPREPARED: ${{ steps.python_unprepared.outcome }}
+          # yamllint disable-line rule:line-length
+          UNPREPARED_PREPARED: ${{ steps.python_unprepared.outputs.python_prepared }}
+          # yamllint disable-line rule:line-length
+          UNPREPARED_HOOKS: ${{ steps.python_unprepared.outputs.hooks_run }}
+          DEFAULT: ${{ steps.python_default.outcome }}
+          DEFAULT_PREPARED: ${{ steps.python_default.outputs.python_prepared }}
+          DEFAULT_HOOKS: ${{ steps.python_default.outputs.hooks_run }}
+          EXISTING: ${{ steps.python_existing.outcome }}
+          # yamllint disable-line rule:line-length
+          EXISTING_PREPARED: ${{ steps.python_existing.outputs.python_prepared }}
+          EXISTING_HOOKS: ${{ steps.python_existing.outputs.hooks_run }}
+        run: |
+          # Check Python outcomes
+          status=0
+          check() {
+            # $1=description $2=got $3=expected, a glob
+            # shellcheck disable=SC2053 # $3 is a glob on purpose
+            if [[ "$2" == $3 ]]; then
+              echo "$1: '$2' ✅"
+            else
+              echo "Error: $1: got '$2', expected '$3' ❌"
+              status=1
+            fi
+          }
+          check 'unprepared run outcome' "$UNPREPARED" 'failure'
+          check 'unprepared run prepared' "$UNPREPARED_PREPARED" 'false'
+          check 'unprepared run hooks' "$UNPREPARED_HOOKS" 'basedpyright'
+          check 'default run outcome' "$DEFAULT" 'success'
+          check 'default run prepared' "$DEFAULT_PREPARED" 'true'
+          check 'default run hooks' "$DEFAULT_HOOKS" 'basedpyright'
+          check 'existing .venv outcome' "$EXISTING" 'success'
+          check 'existing .venv prepared' "$EXISTING_PREPARED" 'false'
+          check 'existing .venv hooks' "$EXISTING_HOOKS" 'always-passes'
+          if [ -e "$RUNNER_TEMP/planted-ran" ]; then
+            echo 'Error: an interpreter planted in .venv ran ❌'
+            cat "$RUNNER_TEMP/planted-ran"
+            status=1
+          fi
+          [ "$status" -eq 0 ] || exit 1
+          echo 'Python project preparation behaved as expected ✅'
+
   ### A caller that prepares the tree itself ###
   # The state a Gerrit caller leaves: a different repository at the
   # workspace root, HEAD detached at a commit no remote branch holds,
