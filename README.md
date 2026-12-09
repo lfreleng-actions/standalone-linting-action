@@ -85,27 +85,29 @@ rather than the commit shown in these examples:
 
 <!-- markdownlint-disable MD013 -->
 
-| Variable Name        | Required | Description                                                            | Default        |
-| -------------------- | -------- | ---------------------------------------------------------------------- | -------------- |
-| hooks                | False    | Space/comma separated hook ids or aliases to run; empty runs ci.skip   |                |
-| skip_hooks           | False    | Space/comma separated hook ids or aliases to EXCLUDE from the run      |                |
-| run_all_hooks        | False    | Run every hook in the configuration (exclusive with hooks)             | false          |
-| per_hook_runs        | False    | Invoke prek once per hook, for one summary row each                    | false          |
-| commit_range         | False    | `<from>..<to>`; also run commit-msg hooks on each commit's message     |                |
-| config_path          | False    | Configuration path; workspace-relative, or absolute in RUNNER_TEMP     |                |
-| config_url           | False    | HTTPS download URL for the configuration (exclusive with config_path)  |                |
-| config_sha256        | False    | Expected SHA-256 of the file fetched from config_url                   |                |
-| path_prefix          | False    | Directory location containing project code                             | .              |
-| branch_name          | False    | Checkout this new Git branch before running linting checks             |                |
-| no_checkout          | False    | Lint the tree the caller prepared at path_prefix; skip the checkout    | false          |
-| cache_hooks          | False    | Restore and save the prek hook and uv caches; `false` turns both off   | true           |
-| github_token         | False    | Token exported as GITHUB_TOKEN/GH_TOKEN to hooks needing API access    |                |
-| prek_version         | False    | Version of prek used to run the hooks (X.Y.Z, 0.2.20 or newer)         | 0.4.14         |
-| rust_toolchain_setup | False    | Prepare the Rust toolchain for cargo hooks: `auto`, `true` or `false`  | auto           |
-| rust_components      | False    | Space/comma separated rustup components added to that toolchain        | rustfmt clippy |
-| node_setup           | False    | Prepare a Node.js project for its hooks: `auto`, `true` or `false`     | auto           |
-| node_version         | False    | Node.js version; empty reads `.nvmrc`, `.node-version`, `engines.node` |                |
-| node_install_scripts | False    | Let the package manager run install scripts                            | false          |
+| Variable Name         | Required | Description                                                            | Default        |
+| --------------------- | -------- | ---------------------------------------------------------------------- | -------------- |
+| hooks                 | False    | Space/comma separated hook ids or aliases to run; empty runs ci.skip   |                |
+| skip_hooks            | False    | Space/comma separated hook ids or aliases to EXCLUDE from the run      |                |
+| run_all_hooks         | False    | Run every hook in the configuration (exclusive with hooks)             | false          |
+| per_hook_runs         | False    | Invoke prek once per hook, for one summary row each                    | false          |
+| commit_range          | False    | `<from>..<to>`; also run commit-msg hooks on each commit's message     |                |
+| config_path           | False    | Configuration path; workspace-relative, or absolute in RUNNER_TEMP     |                |
+| config_url            | False    | HTTPS download URL for the configuration (exclusive with config_path)  |                |
+| config_sha256         | False    | Expected SHA-256 of the file fetched from config_url                   |                |
+| path_prefix           | False    | Directory location containing project code                             | .              |
+| branch_name           | False    | Checkout this new Git branch before running linting checks             |                |
+| no_checkout           | False    | Lint the tree the caller prepared at path_prefix; skip the checkout    | false          |
+| cache_hooks           | False    | Restore and save the prek hook and uv caches; `false` turns both off   | true           |
+| github_token          | False    | Token exported as GITHUB_TOKEN/GH_TOKEN to hooks needing API access    |                |
+| prek_version          | False    | Version of prek used to run the hooks (X.Y.Z, 0.2.20 or newer)         | 0.4.14         |
+| rust_toolchain_setup  | False    | Prepare the Rust toolchain for cargo hooks: `auto`, `true` or `false`  | auto           |
+| rust_components       | False    | Space/comma separated rustup components added to that toolchain        | rustfmt clippy |
+| node_setup            | False    | Prepare a Node.js project for its hooks: `auto`, `true` or `false`     | auto           |
+| node_version          | False    | Node.js version; empty reads `.nvmrc`, `.node-version`, `engines.node` |                |
+| node_install_scripts  | False    | Let the package manager run install scripts                            | false          |
+| python_setup          | False    | Prepare a Python uv project for its hooks: `auto`, `true` or `false`   | auto           |
+| python_install_builds | False    | Let uv build source distributions and install the project itself       | false          |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -121,6 +123,7 @@ rather than the commit shown in these examples:
 | rust_toolchains | Space-separated Rust toolchains the action prepared; empty when it prepared none                          |
 | node_version    | Node.js version the hooks run with (`v22.11.0`); empty when Node.js setup did not run or found no Node.js |
 | node_prepared   | 'true' when the action prepared the Node.js project, else 'false'                                         |
+| python_prepared | 'true' when the action installed the locked dependencies into `<path_prefix>/.venv`, else 'false'         |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -601,6 +604,122 @@ As for Rust, the action does not read hook entries, and it caches
 prek's hook environments, not `node_modules`, so every run installs
 the dependencies afresh.
 
+### Python projects
+
+A type checker such as basedpyright resolves a project's imports from
+an environment holding its dependencies, and pre-commit.ci provides
+none. Before the hooks run, the action installs the dependencies a
+uv project locks into `<path_prefix>/.venv`. When `path_prefix` is the
+git top level, basedpyright finds them there without further
+configuration. `python_setup` is newer than v0.9.0, so pin a release
+that includes it rather than the commit shown here:
+
+<!-- markdownlint-disable MD013 -->
+
+```yaml
+- name: 'Linting'
+  uses: lfreleng-actions/standalone-linting-action@760ff830dcccde04ca780cd2a7ca36e79ebbd530 # v0.4.1
+  with:
+    # Defaults, shown for clarity
+    python_setup: 'auto'
+    python_install_builds: 'false'
+```
+
+<!-- markdownlint-enable MD013 -->
+
+```yaml
+ci:
+  skip: [basedpyright]
+
+repos:
+  - repo: https://github.com/DetachHead/basedpyright-prek-mirror
+    rev: a11caebebdbf797e1e96611123db279b334a7675 # frozen: 1.40.2
+    hooks:
+      - id: basedpyright
+```
+
+The hook needs no `additional_dependencies`: with a prepared project
+they would be a second, unlocked copy of `uv.lock`.
+
+prek runs every hook from the git top level, and basedpyright looks
+for `.venv` in its project root, by default the directory it runs
+in. When the project sits in a subdirectory, set `path_prefix` to it
+and name it in the hook, so basedpyright takes `app` as its project
+root and finds `app/.venv`:
+
+```yaml
+      - id: basedpyright
+        args: [--project, app]
+```
+
+- `python_setup: 'auto'` (default) prepares the project when
+  `path_prefix` holds a `pyproject.toml` and a `uv.lock` that git
+  both track; `'true'` prepares it and fails when it cannot, and
+  `'false'` never does
+- the install is `uv sync --locked --all-extras --all-groups
+  --no-install-project --no-build`: every extra and dependency group,
+  since test and dev imports matter to a type checker too, from
+  wheels alone, without the project itself. An out-of-date `uv.lock`
+  fails rather than resolves afresh
+- `python_install_builds: 'true'` drops `--no-install-project
+  --no-build`, so uv builds source distributions and installs the
+  project, for a dependency that publishes no wheel or a project
+  whose generated modules its own code imports
+- the environment runs the Python 3.13 the action installs for
+  itself. `.python-version`, `UV_PYTHON*`, `VIRTUAL_ENV` and `PATH`
+  do not change it, and the action cannot prepare a project whose
+  `requires-python` excludes it
+- nothing may exist at `.venv` already, and git must ignore it
+  (`.venv/` or `.venv*/` in `.gitignore`), so hooks that walk the tree
+  do not lint it
+- `path_prefix` must be the root of its uv workspace: a member of a
+  workspace rooted above it would sync from the root's `uv.lock`,
+  not the one the action checked
+- under the default `python_install_builds: 'false'`, the action
+  prepares no project whose `uv.lock` installs a workspace member, an
+  editable or directory source, or a local archive that is not a
+  wheel, nor one whose `pyproject.toml` declares a workspace member
+  or names a local, editable, git or non-wheel source or direct
+  reference, locked or not: `--no-build` does not stop uv building
+  workspace members and first-party sources, and uv resolves a stale
+  lock before `--locked` rejects it. Set `python_install_builds: 'true'`
+  for such a project
+- under `'auto'`, a failed precondition or a failed install (an
+  out-of-date lock, a package with no wheel, `requires-python`, the
+  network) gets a warning, removes any `.venv` the action created,
+  and the hooks run without a prepared environment; a hook that
+  needs it then reports the missing imports. The action leaves a
+  `.venv` that existed before it ran untouched, and a hook may still
+  use it. `'true'` fails the action instead
+- the action leaves `.venv` in place for the caller's later steps
+
+> **Note**: a repository that tracks `pyproject.toml` and `uv.lock`
+> now gets a `.venv` and a network install from the package index on
+> every run, which earlier releases did not do. Set `python_setup:
+> 'false'` to keep the previous behaviour.
+
+uv reads the dependencies, extras, groups, `[tool.uv.sources]` and
+`[tool.uv.index]` from the project, as it must to install it. It runs
+with `--no-config`, so a `uv.toml` or other `[tool.uv]` settings in
+the checkout, `required-version` and `compile-bytecode` among them,
+change nothing. The packages come from the uv cache the action uses,
+under the `cache_hooks` policy.
+
+Under `block` egress, uv downloads from the project's index, by
+default `pypi.org` and `files.pythonhosted.org`.
+
+The action passes uv no `UV_INDEX_<NAME>_USERNAME` or
+`UV_INDEX_<NAME>_PASSWORD` from the job, sets `NETRC` to
+`/dev/null`, so uv reads neither the job's `NETRC` nor `~/.netrc`,
+and sets `UV_CREDENTIALS_DIR` to an empty directory of its own, so uv
+reads no credentials `uv auth login` saved. The checkout names each
+index and its URL, so a change could keep an index's name and point
+it at a server of its own, which would then receive the credential;
+a netrc `default` entry would answer such a server whatever its
+host, and a saved login any URL under its service. A project whose
+index needs such credentials is not prepared: `'auto'` warns,
+`'true'` fails.
+
 ## Security
 
 - No secrets required; `github_token` is optional, and reaches no
@@ -642,6 +761,27 @@ the dependencies afresh.
   `setup-node` alias, never a range. `packageManager` must be
   `<npm|yarn|pnpm|bun>@<x.y.z>`. The action restores no dependency
   cache, so nothing a pull request primed can reach a later run
+- Python preparation installs what the tracked `uv.lock` pins, with
+  `uv sync --locked`, and by default from wheels alone without the
+  project itself, so installing runs no build backend and no code
+  from the project or its dependencies. By default the action
+  prepares no project whose lock would build a workspace member or a
+  local source tree, which `--no-build` allows, nor one whose
+  `pyproject.toml` declares a workspace member, or a local, git or
+  non-wheel source, that the lock may not hold yet, which uv could
+  build while resolving, and in any mode none
+  inside a uv workspace rooted above `path_prefix`, whose lock uv
+  would use. The change under review still chooses what uv installs
+  and from where. The action does not defend against a hook that
+  imports or runs the installed packages, as
+  ESLint runs `node_modules`; with `python_install_builds: 'true'`
+  the caller also accepts that build backends run. uv runs with
+  `--no-config`, by absolute path, on the action's Python, under an
+  empty environment apart from proxy and TLS settings: no
+  `UV_INDEX_<NAME>_*` credential reaches it, `NETRC` names an empty
+  file so no `~/.netrc` entry does, and `UV_CREDENTIALS_DIR` an empty
+  directory so no saved `uv auth login` does, since the checkout
+  chooses where each index points
 - `cache_hooks: 'false'` keeps every cache out of the run entirely,
   prek's hook environments and uv's cache alike, for a caller linting
   an untrusted change in a cache scope that trusted runs share (see
@@ -672,6 +812,8 @@ the dependencies afresh.
 - `config_url` downloads to a private directory under `RUNNER_TEMP`
   instead of overwriting `.pre-commit-config.yaml` in the workspace
 - The `dependencies_url` input no longer exists; declare hook
-  dependencies with `additional_dependencies` in the hook definition
+  dependencies with `additional_dependencies` in the hook definition.
+  A type checker's imports come from the project instead: see
+  [Python projects](#python-projects)
 - The `python-version` input no longer exists; prek provisions the
   toolchains (Python via uv, Node.js) that hook environments declare
