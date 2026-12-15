@@ -20,6 +20,11 @@
 #   - every later uv or uvx call is by the absolute path setup-uv
 #     reports, and names that interpreter with '--python "$PYTHON"'.
 #
+# The 'Prepare Python project' step builds a real .venv for the hooks.
+# This suite also pins that it syncs under an empty environment with
+# '--no-config', and that every 'uv run' passes '--no-project', so
+# that .venv never steers the action's own helpers.
+#
 # The 'isolation-*' jobs in .github/workflows/testing.yaml plant bait
 # and run the action for real; this suite fails before a push.
 #
@@ -213,7 +218,11 @@ for step in steps:
         calls += 1
         if step is install and '/usr/bin/env -i ' in line:
             continue
-        if '--python "$PYTHON"' not in line:
+        # 'uv workspace dir' and 'uv workspace list' only report
+        # paths and take no '--python': they choose no interpreter.
+        workspace_dir = re.search(r'"\$UV"\s+workspace\s+(dir|list)\s',
+                                  line)
+        if '--python "$PYTHON"' not in line and not workspace_dir:
             problems.append(f'{name}: no --python "$PYTHON": {line[:100]}')
         if '--cache-dir "$CACHE_DIR"' not in line:
             problems.append(f'{name}: no --cache-dir: {line[:100]}')
@@ -231,6 +240,48 @@ for step in steps:
 if calls < 8:
     problems.append(f'only {calls} uv/uvx calls found; the parser drifted')
 check('every uv and uvx call names the installed Python', problems)
+
+# --- Prepare Python project --------------------------------------------
+
+problems = []
+prepare = [step for step in steps if step.get('id') == 'python_project']
+if len(prepare) != 1:
+    problems.append("expected one step with id 'python_project'")
+    prepare = [{}]
+prepare = prepare[0]
+ids = [step.get('id') for step in steps]
+if 'python_project' in ids:
+    at = ids.index('python_project')
+    if 'python' not in ids or ids.index('python') > at:
+        problems.append("it does not follow 'Install Python'")
+    if 'lint' not in ids or ids.index('lint') < at:
+        problems.append("it does not come before the 'lint' step")
+script = str(prepare.get('run', ''))
+for needle in ('clean=(UV_NO_CONFIG=1 "UV_PROJECT_ENVIRONMENT=$venv"'
+               ' NETRC=/dev/null',
+               '"UV_CREDENTIALS_DIR=$creds")',
+               'sync=("$UV" sync --no-config',
+               '/usr/bin/env -i "${clean[@]}" "${sync[@]}"',
+               '--locked', '--no-install-project --no-build',
+               'realpath'):
+    if needle not in script:
+        problems.append(f'its script lacks {needle!r}')
+check("'Prepare Python project' syncs under env -i, no config", problems)
+
+# --- uv run never picks up a project ----------------------------------
+
+# Once a real .venv exists, 'uv run' without '--no-project' would
+# discover it and run the helpers with its python.
+problems = []
+for step in steps:
+    if 'run' not in step:
+        continue
+    name = step.get('name', step.get('id', '?'))
+    for line in commands(str(step['run'])):
+        if re.search(r'"\$UV"\s+run\s', line) and '--no-project' not in line:
+            problems.append(f'{name}: uv run without --no-project: '
+                            f'{line[:100]}')
+check("every 'uv run' passes --no-project", problems)
 
 print(f'\n{passed} passed, {failed} failed')
 sys.exit(1 if failed else 0)
