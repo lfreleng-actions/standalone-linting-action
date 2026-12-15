@@ -2653,6 +2653,13 @@ jobs:
           pipx install "uv==$version"
           uv --version
 
+      - name: 'Run tests/test-action-scripts-parse.sh'
+        shell: bash
+        run: |
+          # Run tests/test-action-scripts-parse.sh
+          set -euo pipefail
+          bash tests/test-action-scripts-parse.sh
+
       - name: 'Run tests/test-python-project-steps.sh'
         shell: bash
         run: |
